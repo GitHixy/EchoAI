@@ -9,10 +9,17 @@ Run everything with `"E:/Deep Dungeon Data/training/venv/Scripts/python"`, from 
 | `risk_data.py <examples.npz>` | One line per second of fight, from the players' recordings |
 | `risk_train.py <examples.npz>` | How good it is, on players it wasn't trained on |
 | `echo_export.py <examples.npz> echo-ai.json` | Trains on everything and writes the model the plugins carry |
+| `train.py` | Both of the above every day at 18:15 (Windows task "EchoAI training"), to `E:\Deep Dungeon Data\training\echo`: model, REPORT.txt, history.jsonl |
+| `room_to_act.py <examples.npz>` | Whether a warning leaves time and a potion to act with |
 | `pull_data.py`, `pull_train.py` | The same question about a whole pull (no better than simple rules so far) |
 
 The plugins' release workflows take `echo-ai.json` from the main branch here with a read-only key (`ECHOAI_DEPLOY_KEY`).
 The features are computed twice, in `risk_data.py` and in the core's `EchoAI.cs`: change them together.
+
+## A new model for the plugins
+
+Copy `training\echo\echo-ai.json` here once its report beats the last one, build the plugins and run their tests (one compares the plugin's
+numbers with the training's), then push. The next releases take it.
 
 ## How good it is
 

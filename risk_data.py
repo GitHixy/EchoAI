@@ -110,7 +110,7 @@ def one_file(path):
             else:
                 done.append((info["install_id"], by_monster, by_action))
             for x, monsters, casts, statuses, y in found:
-                rows.append(x); danger.append(y); who.append(info["install_id"]); floors.append(info["id"])
+                rows.append(x); danger.append(y); who.append(info["install_id"]); floors.append((info["id"], info["plugin"], info["floor"]))
                 for to, ids in zip(lists, (monsters, casts, statuses)): to.append(" ".join(map(str, ids)))
     return np.array(rows, dtype=np.float32).reshape(-1, len(FEATURES)), lists, danger, who, floors, done, bad
 
@@ -122,7 +122,7 @@ def main():
     danger, who, floors = (sum((p[i] for p in parts), []) for i in (2, 3, 4))
     monsters, casts, statuses = (np.array(sum((p[1][i] for p in parts), [])) for i in range(3))
     np.savez_compressed(sys.argv[1], x=np.concatenate([p[0] for p in parts]), monsters=monsters, casts=casts, statuses=statuses, y=np.array(danger),
-                        who=np.array(who), floor=np.array(floors), features=np.array(FEATURES))
+                        who=np.array(who), floor=np.array([f[0] for f in floors]), plugin=np.array([f[1] for f in floors]), level=np.array([f[2] for f in floors]), features=np.array(FEATURES))
     with open(sys.argv[1] + ".damage.pkl", "wb") as f:
         pickle.dump([d for p in parts for d in p[5]], f)
     print(f"{len(who)} seconds of fight from {len(set(floors))} floors and {len(set(who))} installations, {sum(danger)} before danger "

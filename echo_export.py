@@ -30,9 +30,10 @@ for (tree,) in model._predictors:
     # A leaf is [value]; a split [feature, threshold, left, right], left when the feature isn't above it.
     out.append([[round(float(n["value"]), 6)] if n["is_leaf"] else [int(n["feature_idx"]), float(np.float32(n["num_threshold"])), int(n["left"]), int(n["right"])]
                 for n in tree.nodes])
-probe = np.random.default_rng(0).choice(len(y), 20, replace=False)
+whole = np.flatnonzero(~np.isnan(full).any(axis=1))
+probe = np.random.default_rng(0).choice(whole, 20, replace=False)  # the plugin always has every reading
 json.dump({"features": [*map(str, d["features"]), "worst_monster", "all_monsters"], "seconds": len(y), "threshold": round(threshold, 5), "base": float(model._baseline_prediction.ravel()[0]),
-           "average": round(float(mean), 6), "usual": [round(float(v), 6) for v in np.median(full, axis=0)], "monsters": {m: round(float(r), 5) for m, r in sorted(rate.items(), key=lambda p: int(p[0]))}, "trees": out,
+           "average": round(float(mean), 6), "usual": [round(float(v), 6) for v in np.nanmedian(full, axis=0)], "monsters": {m: round(float(r), 5) for m, r in sorted(rate.items(), key=lambda p: int(p[0]))}, "trees": out,
            "checks": [[[round(float(v), 6) for v in full[i]], round(float(p), 5)] for i, p in zip(probe, model.predict_proba(np.round(full[probe], 6))[:, 1])]},
           open(sys.argv[2], "w"), separators=(",", ":"))
 print(f"{len(out)} trees, threshold {threshold:.3f}, right {y[unseen >= threshold].mean():.0%} of the alarmed seconds")

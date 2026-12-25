@@ -1,0 +1,10 @@
+Copyright (c) 2026 GitHixy. All rights reserved.
+
+EchoAI, meaning the trained model (echo-ai.json), the code that trains it and the data it is trained on, is proprietary.
+
+The trained model may be used only as shipped inside the official releases of GitHixy's plugins (AutoPalace, AutoOrthos,
+AutoHeaven, AutoPilgrim). Extracting it, copying it, changing it, redistributing it or using it in or to train anything
+else needs written permission from GitHixy.
+
+The plugins' own source code keeps its own licence. GitHixy, who holds the copyright of the plugins, permits combining
+and distributing them with this model.

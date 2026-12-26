@@ -29,6 +29,7 @@ Scored on players it wasn't trained on, with alarms for 1% of the fighting time 
 | --- | --- | --- |
 | The first, 14 readings and the monsters | 52% | 29% |
 | With hits, kill speed, next cast, lowest HP, monsters' size, Steel | 63% | 33% |
+| The same on 26 December, 1.8 million seconds, 96 installations, Heaven and Pilgrim included | 67% | 31% |
 
 41% of the dangers get their warning 5 s ahead or more. Tried and left out, as they saw no more dangers: which actions are being cast, which effects
 we have, each monster's known damage, up to 800 trees. A warning the bot already answered with a potion or a pomander counts as wrong, so the real figure is better.

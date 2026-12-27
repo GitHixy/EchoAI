@@ -42,6 +42,7 @@ It plays a fight again from its first second: the same monsters, when each joine
 | --- | --- |
 | `sim/fight_data.py <fights.pkl>` | Cuts the recordings into fights, and those into pieces of 3 seconds |
 | `sim/fight_sim.py` | The simulator |
+| `sim/buttons.py <fights.pkl> [how many]` | Whether it presses a tank's defensives as often as players do (0.917 of the damage gets through, real 0.914), and what happens without them |
 | `sim/how_close.py <fights.pkl> [how many] [quick]` | How close it is to real fights of players it never saw, next to a plain model given the same facts |
 
 On 26 December 2026 (47,000 fights, 82 installations, 4,000 replayed):

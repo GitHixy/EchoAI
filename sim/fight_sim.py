@@ -3,16 +3,19 @@
 Every STEP seconds the simulator draws, from what was recorded in the same circumstances: how much each monster takes from us, how much
 damage we do and to whom, how much we get back. Nothing is drawn from a formula, so rare big hits come as often as they really do.
 Our damage is counted in shares of our own max HP, which grows with the level as the damage does.
-What it doesn't know yet: positions, which skills are ready, potions apart from the rest of the healing.
+A tank's defensives and the potions are choices: pressed as often as players press them in the same spot, or by the rule under test.
+What it doesn't know yet: positions, the other skills.
 """
 import collections
 import numpy as np
-from fight_data import STEP
+from fight_data import COOLDOWN, STEP
 
 ENOUGH = 60      # pieces of a kind before it's trusted over the wider one
 CAP = 4000       # pieces kept of each kind
 HP_BANDS = (.35, .6, .85)
 AGES = (1, 2, 3, 5, 8, 14)  # steps into the fight
+SINCE_DRINK = (1, 3, 6, 10, 20)  # steps
+BUTTONS = range(len(COOLDOWN))
 
 
 def several(n): return min(int(n), 4)
@@ -62,9 +65,34 @@ def kill_keys(f, n, step):
     return [("j", f["plugin"], bracket(f), f["job"], n, age), ("r", f["plugin"], bracket(f), f["role"], n, age), ("p", f["plugin"], f["role"], n, age), ("a", n, age), ("w",)]
 
 
-def heal_keys(f, hp, n):
-    band, n = int(np.searchsorted(HP_BANDS, hp)), several(n)
-    return [("j", f["plugin"], bracket(f), f["job"], band, n), ("r", f["plugin"], f["role"], band, n), ("a", f["role"], band, n), ("w", band)]
+def heal_keys(f, hp, n, drank):
+    """A potion works for a while after it's drunk: how long ago that was counts."""
+    band, n, ago = int(np.searchsorted(HP_BANDS, hp)), several(n), min(int(np.searchsorted(SINCE_DRINK, drank, side="right")), 3)
+    return [("j", f["plugin"], bracket(f), f["job"], band, n, ago), ("r", f["plugin"], f["role"], band, n, ago), ("a", f["role"], band, n, ago), ("w", band, ago)]
+
+
+def drink_keys(f, hp, n, drank):
+    band, n, ago = int(np.searchsorted(HP_BANDS, hp)), several(n), int(np.searchsorted(SINCE_DRINK, drank, side="right"))
+    return [("j", f["plugin"], bracket(f), f["role"], band, n, ago), ("r", f["plugin"], f["role"], band, ago), ("a", band, ago)]
+
+
+def press_keys(f, button, hp, n, step):
+    band, n, age = int(np.searchsorted(HP_BANDS, hp)), several(n), int(np.searchsorted(AGES, step, side="right"))
+    return [("j", f["plugin"], bracket(f), f["job"], button, band, n, age), ("r", f["plugin"], f["job"], button, band, n, min(age, 2)), ("p", f["job"], button, band, n), ("a", button, n)]
+
+
+def drank_ago(f):
+    """Steps since the last potion, at each step."""
+    out, last = [], int(f["last_drink"] // STEP)
+    for i, n in enumerate(f["drank"]):
+        out.append(i - last)
+        if n: last = i
+    return out
+
+
+def ready_at(f):
+    """When each button is ready again, in seconds from the fight's start, for what was pressed before it."""
+    return [max([a + COOLDOWN[b] for d, a, _, _ in f["guards"] if d == b and a < 0], default=0.0) for b in BUTTONS]
 
 
 def blows(f):
@@ -90,28 +118,61 @@ def efforts(f):
 class Simulator:
     def __init__(self, fights, seed=0):
         self.rng = np.random.default_rng(seed)
-        self.hit, self.kill, self.heal = Pool(), Pool(), Pool()
+        self.hit, self.kill, self.heal, self.drink, self.press, self.guard = Pool(), Pool(), Pool(), Pool(), Pool(), Pool()
         low = []
         for f in fights:
-            for m, i, age in blows(f): self.hit.add(hit_keys(f, m["name"], age), (m["taken"][i],))
+            for m, i, age in blows(f): self.hit.add(hit_keys(f, m["name"], age), (m["bare"][i],))
             for i, n, lasted, done, first in efforts(f): self.kill.add(kill_keys(f, n, i), (done * STEP / lasted / f["max_hp"], first))
+            ago = drank_ago(f)
+            if f["role"] == 0: self.learn_buttons(f)
             for i in np.flatnonzero(f["widths"] > STEP - .05):
                 if f["hp"][i] >= .97: continue  # at full HP what we'd have got back can't be seen
                 healed = max(0.0, f["healed"][i])
-                self.heal.add(heal_keys(f, f["hp"][i], max(1, sum(m["there"][i] > .95 for m in f["monsters"]))), (healed,))
+                n = max(1, sum(m["there"][i] > .95 for m in f["monsters"]))
+                self.heal.add(heal_keys(f, f["hp"][i], n, 0 if f["drank"][i] else ago[i]), (healed,))
+                self.drink.add(drink_keys(f, f["hp"][i], n, ago[i]), (f["drank"][i] > 0,))
                 hurt = f["hp"][i] - f["hp"][i + 1] + f["healed"][i]
                 if hurt > 0: low.append((hurt, healed, f["hp"][i] - f["lowest"][i]))
-        for p in (self.hit, self.kill, self.heal): p.close(self.rng)
+        for p in (self.hit, self.kill, self.heal, self.drink, self.press, self.guard): p.close(self.rng)
         # How much of the healing of a step comes in time to soften its lowest point.
         hurt, healed, dip = np.array(low).T
         grid = np.linspace(0, 1, 21)
         self.in_time = grid[np.argmin([abs(np.mean(np.maximum(0, hurt - c * healed) - dip)) for c in grid])]
 
+    def learn_buttons(self, f):
+        for b in BUTTONS:
+            pressed = [(a, end, p) for d, a, end, p in f["guards"] if d == b]
+            for a, end, p in pressed:
+                if 0 <= a and end < f["seconds"]: self.guard.add([(f["plugin"], f["job"], bracket(f), b), (f["job"], b)], (end - a, p))
+            free = max([a + COOLDOWN[b] for a, _, _ in pressed if a < 0], default=0.0)
+            for i in np.flatnonzero(f["widths"] > STEP - .05):
+                now = [a for a, _, _ in pressed if i * STEP <= a < (i + 1) * STEP]
+                if now or free <= i * STEP:
+                    n = max(1, sum(m["there"][i] > .95 for m in f["monsters"]))
+                    self.press.add(press_keys(f, b, f["hp"][i], n, i), (len(now) > 0,))
+                if now: free = now[0] + COOLDOWN[b]
+
     def expected(self, f):
         """(damage taken, on average), (damage done, on average) in this fight's own steps: the player's strength is read from them."""
         hits, work = list(blows(f)), list(efforts(f))
-        return (sum(m["taken"][i] for m, i, _ in hits), sum(self.hit.mean(hit_keys(f, m["name"], age)) for m, i, age in hits)), \
+        return (sum(m["bare"][i] for m, i, _ in hits), sum(self.hit.mean(hit_keys(f, m["name"], age)) for m, i, age in hits)), \
                (sum(w[3] for w in work), sum(self.kill.mean(kill_keys(f, n, i)) * lasted / STEP * f["max_hp"] for i, n, lasted, _, _ in work))
+
+    def guards(self, f, now, step, hp, count, band, until, through, free):
+        """Presses what gets pressed in this step, and says how much of the damage gets through."""
+        lets = np.ones(len(hp))
+        for b in BUTTONS:
+            start = np.full(len(hp), float(now))
+            for n, h in {(int(x), int(y)) for x, y in zip(count, band)}:
+                who = np.flatnonzero((count == n) & (band == h) & (free[b] <= now))
+                if not len(who): continue
+                who = who[self.rng.random(len(who)) < self.press.mean(press_keys(f, b, hp[who[0]], n, step))]
+                got = self.guard.draw([(f["plugin"], f["job"], bracket(f), b), (f["job"], b)], len(who), self.rng) if len(who) else None
+                if got is None: continue
+                start[who] = now + self.rng.random(len(who)) * STEP
+                until[b, who], through[b, who], free[b, who] = start[who] + got[:, 0], got[:, 1], start[who] + COOLDOWN[b]
+            lets *= 1 - (1 - through[b]) * np.clip((until[b] - start) / STEP, 0, (now + STEP - start) / STEP)
+        return lets
 
     def play(self, f, times=60, strength=1.0, frailty=1.0, limit=600):
         """(seconds, lowest HP) of that many fights. Zero HP is a death, and ends it."""
@@ -119,6 +180,10 @@ class Simulator:
         left = np.array([[m["max_hp"] * m["hp"]] * times for m in ms], dtype=np.float64)
         joins = np.array([m["joined"] for m in ms])
         hp, low, took = np.full(times, f["start_hp"]), np.full(times, f["start_hp"]), np.zeros(times)
+        until, through, free = np.zeros((len(COOLDOWN), times)), np.ones((len(COOLDOWN), times)), np.array(ready_at(f))[:, None].repeat(times, 1)
+        for b, a, end, p in f["guards"]:
+            if a < 0 < end: until[b], through[b] = end, p
+        drank = np.full(times, int(f["last_drink"] // STEP))
         going, age, step = np.ones(times, bool), np.zeros(len(ms), int), 0
         while going.any() and step * STEP < limit:
             now = step * STEP
@@ -132,14 +197,21 @@ class Simulator:
             done, first = np.zeros(times), np.ones(times)
             healed = np.zeros(times)
             band = np.searchsorted(HP_BANDS, hp)
+            ago = np.searchsorted(SINCE_DRINK, step - drank, side="right")
+            for n, b, a in {(int(x), int(y), int(z)) for x, y, z in zip(count[going], band[going], ago[going])}:
+                who = np.flatnonzero((count == n) & (band == b) & (ago == a) & going)
+                n = max(n, 1)
+                sips = rng.random(len(who)) < self.drink.mean(drink_keys(f, hp[who[0]], n, step - drank[who[0]]))
+                drank[who[sips]] = step
+                for some in (who[sips], who[~sips]):
+                    if len(some): healed[some] = self.heal.draw(heal_keys(f, hp[some[0]], n, step - drank[some[0]]), len(some), rng)[:, 0]
+            self.alive = going
+            if f["role"] == 0: hurt *= self.guards(f, now, step, hp, np.maximum(count, 1), band, until, through, free)
             for n in np.unique(count[going]):
                 if n:
                     who = np.flatnonzero(count == n)
                     got = self.kill.draw(kill_keys(f, n, step), len(who), rng)
                     done[who], first[who] = got[:, 0] * strength * f["max_hp"], got[:, 1]
-                for b in np.unique(band[(count == n) & going]):
-                    who = np.flatnonzero((count == n) & (band == b))
-                    healed[who] = self.heal.draw(heal_keys(f, hp[who[0]], max(n, 1)), len(who), rng)[:, 0]
             # The one with the least HP gets the lion's share, the others split the rest; what a dying one can't take goes to the next.
             order = np.argsort(np.where(here, left, np.inf), axis=0)
             spare, share = np.zeros(times), done * (1 - first) / np.maximum(count - 1, 1)

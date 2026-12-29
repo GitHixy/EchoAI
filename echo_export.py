@@ -3,19 +3,24 @@
     "E:/Deep Dungeon Data/training/venv/Scripts/python" echo_export.py <examples.npz> <echo-ai.json>
 
 The threshold comes from players each model wasn't trained on: the score that 1% of the seconds of fight reach. So does the table it
-prints, by dungeon and role, and adds to history.jsonl next to the model. A dungeon is READY to be trusted with a decision once EchoAI
-sees at least 3 dangers in 4 there, 2 warnings in 5 come true, and it's been through 100 dangers of 10 players.
+prints, by dungeon and role, and adds to history.jsonl next to the model. Each dungeon has a threshold of its own,
+chosen on half of its players and judged on the others: one for all warns too much where danger is common and too little where it's rare.
+
+A training is good for a dungeon when 4 dangers in 5 are seen, 3 in 5 of them 3 seconds ahead, 3 warnings in 5 come true, and there were 100
+dangers of 10 players. It's READY after 3 good ones in a row: a warning will spend potions and defensives.
 """
 import datetime, json, os, sys
 import numpy as np
+import shared
 from sklearn.model_selection import GroupKFold
 from risk_model import rates, trees, with_strength
 
 ALARMS = 0.01
+SEEN = 0.85  # dangers a dungeon's own threshold must see
 
 d = np.load(sys.argv[1])
 x, y, who = d["x"], d["y"], d["who"]
-monsters = [m.split() for m in d["monsters"]]
+monsters, lowest = shared.lists_of(d, "monsters"), x[:, 0] - d["lost"]
 rows = np.arange(len(y))
 
 unseen = np.zeros(len(y))
@@ -42,17 +47,48 @@ print(f"{len(out)} trees, threshold {threshold:.3f}, right {y[unseen >= threshol
 
 plugin, level, role = d["plugin"], d["level"], x[:, list(d["features"]).index("role")]
 start = y & ~np.r_[False, y[:-1] & (d["floor"][1:] == d["floor"][:-1])]
-danger, alarm, table = np.where(y, np.cumsum(start), 0), unseen >= threshold, {}
+danger, table = np.where(y, np.cumsum(start), 0), {}
 groups = {"Palace 1-100": (plugin == "autopalace") & (level <= 100), "Palace 101-200": (plugin == "autopalace") & (level > 100),
           "Orthos 1-30": (plugin == "autoorthos") & (level <= 30), "Orthos 31-100": (plugin == "autoorthos") & (level > 30),
           "Heaven 1-50": (plugin == "autoheaven") & (level <= 50), "Heaven 51-100": (plugin == "autoheaven") & (level > 50),
           "Pilgrim": plugin == "autopilgrim", **{r: role == i for i, r in enumerate(("tanks", "melee", "ranged", "casters", "healers"))}}
+last = np.zeros(danger.max() + 1, int)
+last[danger] = np.arange(len(y))
+
+
+def judged(rows_of, limit):
+    """(dangers, share seen, share seen 3 seconds ahead, share of the alarmed seconds that were right, share where HP went under 40%)"""
+    alarmed = rows_of & (unseen >= limit)
+    dangers, hits = len(np.unique(danger[rows_of & y])), np.flatnonzero(alarmed & y)
+    met, first = np.unique(danger[hits], return_index=True)
+    return dangers, len(met) / max(dangers, 1), (last[met] - hits[first] >= 2).sum() / max(dangers, 1), *((float(y[alarmed].mean()), float((lowest[alarmed] < .4).mean())) if alarmed.any() else (0.0, 0.0))
+
+
+def limit_for(rows_of):
+    """The highest threshold that still sees SEEN of the dangers; None when that takes a warning more than a second in five."""
+    hits = np.flatnonzero(rows_of & y)
+    if not len(hits): return None
+    order = hits[np.argsort(unseen[hits])]
+    best = np.sort(list(dict(zip(danger[order].tolist(), unseen[order].tolist())).values()))[::-1]  # each danger's highest score
+    limit = float(best[int(np.ceil(SEEN * len(best))) - 1])
+    return limit if (unseen[rows_of] >= limit).mean() <= .2 else None
+
+
+past = os.path.join(os.path.dirname(os.path.abspath(sys.argv[2])), "history.jsonl")
+before = [json.loads(line)["groups"] for line in open(past)] if os.path.exists(past) else []
+half = np.random.default_rng(0)
 for name, rows_of in groups.items():
-    dangers = len(np.unique(danger[rows_of & y]))
+    dangers = judged(rows_of, 2)[0]
     if not dangers: continue
-    seen, right, players = len(np.unique(danger[rows_of & y & alarm])) / dangers, float(y[rows_of & alarm].mean()) if (rows_of & alarm).any() else 0.0, len(np.unique(who[rows_of]))
-    ready = seen >= .75 and right >= .4 and dangers >= 100 and players >= 10
-    table[name] = {"players": players, "dangers": dangers, "seen": round(seen, 3), "right": round(right, 3), "ready": ready}
-    print(f"{name:15} players {players:3}  dangers {dangers:5}  seen {seen:4.0%}  warnings right {right:4.0%}{'  READY' if ready else ''}")
-with open(os.path.join(os.path.dirname(os.path.abspath(sys.argv[2])), "history.jsonl"), "a") as f:
+    players, limit, tries = np.unique(who[rows_of]), limit_for(rows_of), []
+    for _ in range(10 if limit else 0):
+        some = np.isin(who, half.choice(players, len(players) // 2, replace=False))
+        if (at := limit_for(rows_of & some)) is not None and judged(rows_of & ~some, at)[0]: tries.append(judged(rows_of & ~some, at)[1:])
+    seen, ahead, right, near = np.mean(tries, axis=0) if tries else (0.0,) * 4
+    good = bool(seen >= .8 and ahead >= .6 and right >= .6 and dangers >= 100 and len(players) >= 10)
+    ready = good and len(before) >= 2 and all(t.get(name, {}).get("good") for t in before[-2:])
+    table[name] = {"players": len(players), "dangers": dangers, "threshold": limit and round(limit, 4), "seen": round(float(seen), 3), "ahead": round(float(ahead), 3), "right": round(float(right), 3), "under_40": round(float(near), 3), "good": good, "ready": ready}
+    print(f"{name:15} players {len(players):3}  dangers {dangers:5}  " + (f"threshold {limit:.3f}  seen {seen:4.0%}  3s ahead {ahead:4.0%}  warnings right {right:4.0%}  HP under 40% {near:4.0%}{'  READY' if ready else '  good' if good else ''}" if tries
+          else f"sees under {SEEN:.0%} of them, whatever the threshold"))
+with open(past, "a") as f:
     f.write(json.dumps({"at": f"{datetime.datetime.now():%Y-%m-%d %H:%M}", "seconds": len(y), "groups": table}) + "\n")

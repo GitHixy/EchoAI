@@ -12,6 +12,7 @@ from archive_common import RECORDINGS
 AHEAD = 10.0  # seconds looked ahead
 LOW = 0.3     # HP that counts as danger
 STEEL = 1100
+BLASTS = {6275, 6284}  # Landmine and Detonator, the coffer that blows up: a fixed share of our HP, nothing in the fight tells of them
 ROLES = {**dict.fromkeys(("PLD", "WAR", "DRK", "GNB", "GLA", "MRD"), 0), **dict.fromkeys(("MNK", "DRG", "NIN", "SAM", "RPR", "VPR", "PGL", "LNC", "ROG"), 1),
          **dict.fromkeys(("BRD", "MCH", "DNC", "ARC"), 2), **dict.fromkeys(("BLM", "SMN", "RDM", "PCT", "THM", "ACN"), 3)}  # healers: 4
 FEATURES = ["hp", "lost_3s", "lost_8s", "on_us", "their_hp", "seconds_in_fight", "casts_near", "idle_near", "floor_share", "orthos", "role", "max_hp",
@@ -21,9 +22,20 @@ FEATURES = ["hp", "lost_3s", "lost_8s", "on_us", "their_hp", "seconds_in_fight",
 HITS = slice(FEATURES.index("hit_3s"), FEATURES.index("biggest_hit") + 1)
 
 
+def blasts(events, times, values, max_hp):
+    """When we fell under LOW to a blast, or to something that big with no hit recorded: no danger a fight could show."""
+    hits, out = [(e[0], e[3], e[4] / max_hp) for e in events if e[1] == "hit"], set()
+    for i in range(1, len(times)):
+        if not values[i] < LOW <= values[i - 1]: continue
+        near = [h for h in hits if times[i] - 1.5 <= h[0] <= times[i] + 1]
+        if max(near, key=lambda h: h[2])[1] in BLASTS if near else values[i - 1] - values[i] >= .55: out.add(times[i])
+    return out
+
+
 def examples(events, floor, plugin, job, max_hp):
-    """(features, monsters on us, actions being cast near us, our statuses, danger ahead) for each second we fight with more than LOW HP;
-    then what each monster and each action did to us: {name id: [seconds on us, damage]}, {action: [hits, damage]}, damage as a share of max HP."""
+    """(features, monsters on us, actions being cast near us, our statuses, HP about to be lost) for each second we fight with more than LOW HP;
+    A danger is told by how much we lose in the next AHEAD seconds; the seconds before a trap are left out.
+    Then what each monster and each action did to us: {name id: [seconds on us, damage]}, {action: [hits, damage]}, damage as a share of max HP."""
     ours = [(e[0], e[3]) for e in events if e[1] == "hp" and e[2] == 0]
     if any(e[1] == "dead" and e[2] == 0 for e in events) and ours[-1][1] > 0:
         ours.append((next(e[0] for e in events if e[1] == "dead" and e[2] == 0), 0.0))
@@ -37,6 +49,7 @@ def examples(events, floor, plugin, job, max_hp):
         i = np.searchsorted(times, t, side="right") - 1
         return values[i] if i >= 0 else 1.0
 
+    blown = blasts(events, times, values, max_hp)
     second = 1.0
     end = events[-1][0]
     while second < end:
@@ -53,8 +66,8 @@ def examples(events, floor, plugin, job, max_hp):
             elif kind == "cast" and who: casting[who] = (e[3], e[0] + e[4])
             elif kind == "cast_end": casting.pop(who, None)
             elif kind == "dead": dead.add(who); on_us.discard(who); casting.pop(who, None)
-            elif kind == "status_on": statuses.add(e[3])
-            elif kind == "status_off": statuses.discard(e[3])
+            elif kind == "status_on" and not who: statuses.add(e[3])
+            elif kind == "status_off" and not who: statuses.discard(e[3])
             elif kind == "hit":
                 share = min(e[4] / max_hp, 2.0)
                 hits.append((e[0], share))
@@ -77,7 +90,12 @@ def examples(events, floor, plugin, job, max_hp):
             their_past[second] = {w: hp[w] * size.get(w, 0) for w in on_us}
         if fighting and now > LOW and 0 in where:
             near = [w for w in enemies - dead if w in where and math.dist(where[w], where[0]) < 20]
-            ahead = values[(times > second) & (times <= second + AHEAD)]
+            window = (times > second) & (times <= second + AHEAD)
+            ahead = values[window]
+            under = times[window][ahead < LOW]
+            if len(under) and under[0] in blown:
+                second += 1.0
+                continue
             casts = [casting[w] for w in near if w in casting]
             theirs = sum(hp[w] * size.get(w, 0) for w in on_us)
             before = their_past.get(second - 8, {})
@@ -88,13 +106,29 @@ def examples(events, floor, plugin, job, max_hp):
                          sum(s for t, s in hits if t > second - 3), sum(s for _, s in hits), biggest, lowest, ours_at(second - 20) - now, theirs, killing,
                          min((max(0.0, t - second) for _, t in casts), default=10.0), sum(math.dist(where[w], where[0]) < 8 for w in near),
                          STEEL in statuses],
-                        tuple(names[w] for w in on_us if w in names), tuple(a for a, _ in casts), tuple(statuses), bool(len(ahead) and ahead.min() < LOW)))
+                        tuple(names[w] for w in on_us if w in names), tuple(a for a, _ in casts), tuple(statuses), now - min(ahead.min() if len(ahead) else now, now)))
         second += 1.0
     return out, dict(by_monster), dict(by_action)
 
 
+def coded(values):
+    """(each different value once, which one each row has): the rows repeat a few texts millions of times."""
+    seen = {}
+    rows = np.fromiter((seen.setdefault(v, len(seen)) for v in values), np.int32)
+    return list(seen), rows
+
+
+def merged(parts, as_list=False):
+    """The files' coded columns as one."""
+    seen, rows = {}, []
+    for values, codes in parts:
+        to = np.array([seen.setdefault(v, len(seen)) for v in values], np.int32)
+        rows.append(to[codes] if len(codes) else codes)
+    return list(seen) if as_list else np.array(list(seen)), np.concatenate(rows)
+
+
 def one_file(path):
-    rows, lists, danger, who, floors, done, bad = [], [[], [], []], [], [], [], [], 0
+    rows, lists, danger, who, floors, done, bad = [np.empty((0, len(FEATURES)), np.float32)], [[], [], []], [], [], [], [], 0
     with zipfile.ZipFile(path) as z:
         for line in z.read("index.jsonl").splitlines():
             info = json.loads(line)
@@ -109,24 +143,27 @@ def one_file(path):
                 for row in found: row[0][HITS] = [float("nan")] * 3
             else:
                 done.append((info["install_id"], by_monster, by_action))
-            for x, monsters, casts, statuses, y in found:
-                rows.append(x); danger.append(y); who.append(info["install_id"]); floors.append((info["id"], info["plugin"], info["floor"]))
+            if found: rows.append(np.array([f[0] for f in found], np.float32))
+            for _, monsters, casts, statuses, fall in found:
+                danger.append(fall); who.append(info["install_id"]); floors.append((info["id"], info["plugin"], info["floor"]))
                 for to, ids in zip(lists, (monsters, casts, statuses)): to.append(" ".join(map(str, ids)))
-    return np.array(rows, dtype=np.float32).reshape(-1, len(FEATURES)), lists, danger, who, floors, done, bad
+    return np.concatenate(rows), [coded(c) for c in lists], np.array(danger, np.float32), coded(who), coded(floors), done, bad
 
 
 def main():
     files = sorted(glob.glob(os.path.join(RECORDINGS, "*", "*.zip")), key=os.path.getsize, reverse=True)
     with ProcessPoolExecutor(8) as pool:
         parts = list(pool.map(one_file, files))
-    danger, who, floors = (sum((p[i] for p in parts), []) for i in (2, 3, 4))
-    monsters, casts, statuses = (np.array(sum((p[1][i] for p in parts), [])) for i in range(3))
-    np.savez_compressed(sys.argv[1], x=np.concatenate([p[0] for p in parts]), monsters=monsters, casts=casts, statuses=statuses, y=np.array(danger),
-                        who=np.array(who), floor=np.array([f[0] for f in floors]), plugin=np.array([f[1] for f in floors]), level=np.array([f[2] for f in floors]), features=np.array(FEATURES))
+    danger, (players, who), (floors, floor) = np.concatenate([p[2] for p in parts]), merged([p[3] for p in parts]), merged([p[4] for p in parts], as_list=True)
+    x, texts = np.concatenate([p[0] for p in parts]), {}
+    for i, name in enumerate(("monsters", "casts", "statuses")):
+        texts[name], texts[name + "_row"] = merged([p[1][i] for p in parts])
+    np.savez_compressed(sys.argv[1], x=x, **texts, lost=danger, y=x[:, 0] - danger < LOW, who=players[who], floor=np.array([f[0] for f in floors])[floor],
+                        plugin=np.array([f[1] for f in floors])[floor], level=np.array([f[2] for f in floors])[floor], features=np.array(FEATURES))
     with open(sys.argv[1] + ".damage.pkl", "wb") as f:
         pickle.dump([d for p in parts for d in p[5]], f)
-    print(f"{len(who)} seconds of fight from {len(set(floors))} floors and {len(set(who))} installations, {sum(danger)} before danger "
-          f"({np.mean(danger):.1%}); {sum(p[6] for p in parts)} recordings unreadable")
+    print(f"{len(who)} seconds of fight from {len(floors)} floors and {len(players)} installations, {(x[:, 0] - danger < LOW).sum()} before danger "
+          f"({np.mean(x[:, 0] - danger < LOW):.1%}); {sum(p[6] for p in parts)} recordings unreadable")
 
 
 if __name__ == "__main__":

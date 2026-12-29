@@ -7,6 +7,7 @@ the 10 seconds before, when every method may raise the alarm for the same share 
 """
 import sys
 import numpy as np
+import shared
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import average_precision_score, roc_auc_score
 from sklearn.model_selection import GroupKFold
@@ -16,7 +17,7 @@ from risk_model import trees, with_strength
 
 d = np.load(sys.argv[1])
 x, y, who, floor, names = d["x"], d["y"], d["who"], d["floor"], list(d["features"])
-monsters = [m.split() for m in d["monsters"]]
+monsters = shared.lists_of(d, "monsters")
 HP, ON_US = names.index("hp"), names.index("on_us")
 ORTHOS = x[:, names.index("orthos")] > 0
 

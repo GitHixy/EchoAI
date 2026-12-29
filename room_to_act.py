@@ -30,7 +30,7 @@ def actions(args):
 
 
 def main():
-    half = np.isin(who, np.unique(who)[::2]); monsters = [m.split() for m in d["monsters"]]
+    half = np.isin(who, np.unique(who)[::2]); monsters = shared.lists_of(d, "monsters")
     p = np.zeros(len(y))
     for tr, te in ((np.flatnonzero(half), np.flatnonzero(~half)), (np.flatnonzero(~half), np.flatnonzero(half))):
         xm = with_strength(x, y, monsters, who, tr, te); p[te] = trees().fit(xm[tr], y[tr]).predict_proba(xm[te])[:, 1]
